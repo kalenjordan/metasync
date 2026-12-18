@@ -12,3 +12,4 @@ class CompanyMetafieldSyncStrategy extends BaseMetafieldSyncStrategy {
 }
 
 module.exports = CompanyMetafieldSyncStrategy;
+f
