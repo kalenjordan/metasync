@@ -2,7 +2,10 @@ const logger = require("../utils/Logger");
 const {
   MenuFetchAll,
   MenuCreate,
-  MenuUpdate
+  MenuUpdate,
+  PageFetchByHandle,
+  ProductFetchByHandle,
+  CollectionFetchByHandle
 } = require('../graphql');
 
 class MenuSyncStrategy {
@@ -45,15 +48,15 @@ class MenuSyncStrategy {
   }
 
   async createMenu(client, menu) {
-    const input = {
+    const variables = {
       title: menu.title,
       handle: menu.handle,
-      items: this.processMenuItems(menu.items)
+      items: await this.processMenuItems(menu.items, client)
     };
 
     if (this.options.notADrill) {
       try {
-        const result = await client.graphql(MenuCreate, { input }, 'CreateMenu');
+        const result = await client.graphql(MenuCreate, variables, 'CreateMenu');
         if (result.menuCreate.userErrors.length > 0) {
           logger.error(`Failed to create menu "${menu.title}":`, result.menuCreate.userErrors);
           return null;
@@ -70,15 +73,16 @@ class MenuSyncStrategy {
   }
 
   async updateMenu(client, menu, existingMenu) {
-    const input = {
+    const variables = {
+      id: existingMenu.id,
       title: menu.title,
       handle: menu.handle,
-      items: this.processMenuItems(menu.items)
+      items: await this.processMenuItems(menu.items, client)
     };
 
     if (this.options.notADrill) {
       try {
-        const result = await client.graphql(MenuUpdate, { id: existingMenu.id, input }, 'UpdateMenu');
+        const result = await client.graphql(MenuUpdate, variables, 'UpdateMenu');
         if (result.menuUpdate.userErrors.length > 0) {
           logger.error(`Failed to update menu "${menu.title}":`, result.menuUpdate.userErrors);
           return null;
@@ -94,12 +98,69 @@ class MenuSyncStrategy {
     }
   }
 
-  processMenuItems(items) {
+  async lookupResourceByHandle(client, resourceType, handle) {
+    if (!handle || !resourceType) {
+      return null;
+    }
+
+    try {
+      let result;
+      switch (resourceType.toUpperCase()) {
+        case 'PAGE':
+          result = await client.graphql(PageFetchByHandle, { handle: `handle:${handle}` }, 'GetPageByHandle');
+          return result.pages.nodes.length > 0 ? result.pages.nodes[0].id : null;
+
+        case 'PRODUCT':
+          result = await client.graphql(ProductFetchByHandle, { handle }, 'GetProductByHandle');
+          return result.productByHandle ? result.productByHandle.id : null;
+
+        case 'COLLECTION':
+          result = await client.graphql(CollectionFetchByHandle, { handle }, 'GetCollectionByHandle');
+          return result.collectionByHandle ? result.collectionByHandle.id : null;
+
+        default:
+          logger.debug(`Resource type ${resourceType} not supported for handle lookup`);
+          return null;
+      }
+    } catch (error) {
+      logger.debug(`Failed to lookup ${resourceType} with handle "${handle}": ${error.message}`);
+      return null;
+    }
+  }
+
+  extractHandleFromUrl(url, resourceType) {
+    if (!url || !resourceType) {
+      return null;
+    }
+
+    try {
+      // Extract handle from common Shopify URL patterns
+      const patterns = {
+        'PAGE': /\/pages\/([^\/\?]+)/,
+        'PRODUCT': /\/products\/([^\/\?]+)/,
+        'COLLECTION': /\/collections\/([^\/\?]+)/
+      };
+
+      const pattern = patterns[resourceType.toUpperCase()];
+      if (pattern) {
+        const match = url.match(pattern);
+        return match ? match[1] : null;
+      }
+    } catch (error) {
+      logger.debug(`Failed to extract handle from URL "${url}": ${error.message}`);
+    }
+
+    return null;
+  }
+
+  async processMenuItems(items, targetClient) {
     if (!items || items.length === 0) {
       return [];
     }
 
-    return items.map(item => {
+    const processedItems = [];
+
+    for (const item of items) {
       const processedItem = {
         title: item.title,
         type: item.type,
@@ -108,13 +169,40 @@ class MenuSyncStrategy {
         tags: item.tags || []
       };
 
-      // Process nested items if they exist
-      if (item.items && item.items.length > 0) {
-        processedItem.items = this.processMenuItems(item.items);
+      // Handle resource lookups for supported types
+      if (item.type && ['PAGE', 'PRODUCT', 'COLLECTION'].includes(item.type.toUpperCase())) {
+        let handle = null;
+
+        // Try to extract handle from URL if no resourceId or if resourceId looks like a GID
+        if (item.url && (!item.resourceId || item.resourceId.includes('gid://shopify'))) {
+          handle = this.extractHandleFromUrl(item.url, item.type);
+        }
+
+        if (handle) {
+          logger.debug(`Looking up ${item.type} with handle: ${handle}`);
+          const targetResourceId = await this.lookupResourceByHandle(targetClient, item.type, handle);
+
+          if (targetResourceId) {
+            processedItem.resourceId = targetResourceId;
+            logger.debug(`Found ${item.type} ID: ${targetResourceId}`);
+          } else {
+            logger.warn(`Could not find ${item.type} with handle "${handle}" in target shop`);
+            // Keep the original resourceId or URL
+          }
+        } else {
+          logger.debug(`No handle found for ${item.type} menu item: ${item.title}`);
+        }
       }
 
-      return processedItem;
-    });
+      // Process nested items if they exist
+      if (item.items && item.items.length > 0) {
+        processedItem.items = await this.processMenuItems(item.items, targetClient);
+      }
+
+      processedItems.push(processedItem);
+    }
+
+    return processedItems;
   }
 
   // --- Sync Orchestration Methods ---

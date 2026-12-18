@@ -15,6 +15,7 @@ const ProductDelete = require('./ProductDelete.graphql');
 const ProductFetchByHandle = require('./ProductFetchByHandle.graphql');
 const ProductFetchAll = require('./ProductFetchAll.graphql');
 const PageFetchAll = require('./PageFetchAll.graphql');
+const PageFetchByHandle = require('./PageFetchByHandle.graphql');
 const PageCreate = require('./PageCreate.graphql');
 const PageUpdate = require('./PageUpdate.graphql');
 const MenuFetchAll = require('./MenuFetchAll.graphql');
@@ -50,6 +51,7 @@ module.exports = {
   ProductFetchByHandle,
   ProductFetchAll,
   PageFetchAll,
+  PageFetchByHandle,
   PageCreate,
   PageUpdate,
   MenuFetchAll,
